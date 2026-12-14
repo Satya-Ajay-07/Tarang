@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     ENV: str = "development"
     PORT: int = 8000
     HOST: str = "127.0.0.1"
+    DIAGNOSTIC_SECRET: Optional[str] = None
     RESEND_API_KEY: Optional[str] = None
     MAIL_FROM: str = "onboarding@resend.dev"
 

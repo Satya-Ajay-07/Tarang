@@ -1,10 +1,15 @@
 import uuid
 import time
 import logging
-from fastapi import FastAPI, Request, status
+import secrets
+from typing import Optional
+from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from app.core.config import settings
+from app.core.database import engine
+from app.core.redis import get_redis_client
 from app.core.logging import setup_logging
 from app.core.exceptions import TarangException
 from app.api.v1.router import api_router
@@ -34,6 +39,55 @@ def env_check():
     return {
         "env": settings.ENV
     }
+
+
+@app.get("/diagnostics/connectivity", tags=["diagnostics"])
+def check_service_connectivity(
+    diagnostic_secret: Optional[str] = Header(default=None, alias="X-Diagnostic-Secret"),
+):
+    configured_secret = settings.DIAGNOSTIC_SECRET
+    if not configured_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Diagnostics unavailable",
+        )
+    if not diagnostic_secret or not secrets.compare_digest(
+        diagnostic_secret.encode("utf-8"),
+        configured_secret.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized",
+        )
+
+    postgres_status = "failure"
+    try:
+        with engine.connect() as connection:
+            if connection.execute(text("SELECT 1")).scalar_one() == 1:
+                postgres_status = "success"
+    except Exception:
+        pass
+
+    redis_status = "failure"
+    redis_client = None
+    try:
+        redis_client = get_redis_client()
+        if redis_client.ping():
+            redis_status = "success"
+    except Exception:
+        pass
+    finally:
+        if redis_client is not None:
+            try:
+                redis_client.close()
+            except Exception:
+                redis_status = "failure"
+
+    return {
+        "postgresql": postgres_status,
+        "redis": redis_status,
+    }
+
 # CORS — origins are loaded from the ALLOWED_ORIGINS environment variable.
 # Set ALLOWED_ORIGINS=http://localhost:3000 for local dev.
 # Set ALLOWED_ORIGINS=https://tarang.app for production.
