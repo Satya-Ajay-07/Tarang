@@ -177,6 +177,15 @@ async def general_exception_handler(request: Request, exc: Exception):
     )
 
 # Health Check API
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def root():
+    return {
+        "status": "ok",
+        "service": "Tarang API",
+        "health": "/health",
+    }
+
+
 @app.get("/health", tags=["health"])
 def health_check():
     return {
