@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     EMAIL_ENABLED: bool = True
     EMAIL_PROVIDER: str = "brevo"
+    BREVO_API_KEY: Optional[str] = None
     SMTP_SERVER: Optional[str] = None
     SMTP_PORT: Optional[int] = None
     SMTP_EMAIL: Optional[str] = None
@@ -43,7 +44,10 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         """Parse the comma-separated ALLOWED_ORIGINS string into a list."""
-        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+        if any("*" in origin for origin in origins):
+            raise ValueError("ALLOWED_ORIGINS must contain exact origins; wildcards are not supported.")
+        return origins
 
 settings = Settings()
 

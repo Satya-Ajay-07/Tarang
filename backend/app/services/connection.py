@@ -4,7 +4,11 @@ import asyncio
 from typing import Dict, List, Optional
 from fastapi import WebSocket
 import redis.asyncio as async_redis
-from app.core.config import settings
+from redis.asyncio.retry import Retry as AsyncRetry
+from redis.backoff import ExponentialBackoff
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from app.core.redis import get_redis_url
 
 logger = logging.getLogger("tarang")
 
@@ -22,9 +26,45 @@ class ConnectionManager:
     async def _get_async_redis(self):
         if self._redis_client is None:
             self._redis_client = async_redis.from_url(
-                settings.REDIS_URL, decode_responses=True
+                get_redis_url(),
+                decode_responses=True,
+                max_connections=20,
+                health_check_interval=30,
+                socket_connect_timeout=5,
+                socket_keepalive=True,
+                retry_on_timeout=True,
+                retry=AsyncRetry(ExponentialBackoff(cap=1.0, base=0.1), 2),
+                retry_on_error=[RedisConnectionError, RedisTimeoutError],
             )
         return self._redis_client
+
+    async def _close_pubsub(self, pubsub, channel: str):
+        try:
+            await pubsub.unsubscribe(channel)
+        finally:
+            await pubsub.aclose()
+
+    async def shutdown(self):
+        tasks = list(self.pubsub_tasks.values())
+        if self._presence_task is not None:
+            tasks.append(self._presence_task)
+
+        for task in tasks:
+            task.cancel()
+
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error("Redis Pub/Sub listener failed during shutdown: %s", result)
+
+        self.pubsub_tasks.clear()
+        self._presence_task = None
+
+        if self._redis_client is not None:
+            client = self._redis_client
+            self._redis_client = None
+            await client.aclose()
 
     async def connect(self, user_id: str, websocket: WebSocket, redis_client):
         await websocket.accept()
@@ -58,6 +98,14 @@ class ConnectionManager:
                 task = self.pubsub_tasks.pop(user_id, None)
                 if task:
                     task.cancel()
+                    result = await asyncio.gather(task, return_exceptions=True)
+                    for error in result:
+                        if isinstance(error, Exception):
+                            logger.error(
+                                "User channel listener failed during disconnect for user %s: %s",
+                                user_id,
+                                error,
+                            )
 
                 # Clear Redis presence key
                 redis_client.delete(f"presence:{user_id}")
@@ -83,9 +131,9 @@ class ConnectionManager:
         async_client = await self._get_async_redis()
         pubsub = async_client.pubsub()
         channel = f"tarang:user:{user_id}"
-        await pubsub.subscribe(channel)
 
         try:
+            await pubsub.subscribe(channel)
             async for message in pubsub.listen():
                 if message["type"] == "message":
                     data = json.loads(message["data"])
@@ -95,12 +143,11 @@ class ConnectionManager:
                         except Exception as e:
                             logger.warning(f"WS send failed for {user_id}: {e}")
         except asyncio.CancelledError:
-            await pubsub.unsubscribe(channel)
-            await pubsub.close()
+            raise
         except Exception as e:
             logger.error(f"User channel listener error for {user_id}: {e}")
-            await pubsub.unsubscribe(channel)
-            await pubsub.close()
+        finally:
+            await self._close_pubsub(pubsub, channel)
 
     async def broadcast_presence(self, user_id: str, status: str, redis_client):
         """
@@ -123,9 +170,10 @@ class ConnectionManager:
         """
         async_client = await self._get_async_redis()
         pubsub = async_client.pubsub()
-        await pubsub.subscribe("tarang:presence")
+        channel = "tarang:presence"
 
         try:
+            await pubsub.subscribe(channel)
             async for message in pubsub.listen():
                 if message["type"] == "message":
                     data = json.loads(message["data"])
@@ -136,11 +184,10 @@ class ConnectionManager:
                             except Exception:
                                 pass
         except asyncio.CancelledError:
-            await pubsub.unsubscribe("tarang:presence")
-            await pubsub.close()
+            raise
         except Exception as e:
             logger.error(f"Presence channel listener error: {e}")
-            await pubsub.unsubscribe("tarang:presence")
-            await pubsub.close()
+        finally:
+            await self._close_pubsub(pubsub, channel)
 
 manager = ConnectionManager()

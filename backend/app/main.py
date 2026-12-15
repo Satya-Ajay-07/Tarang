@@ -2,6 +2,7 @@ import uuid
 import time
 import logging
 import secrets
+from contextlib import asynccontextmanager
 from typing import Optional
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -9,15 +10,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import engine
-from app.core.redis import get_redis_client
+from app.core.redis import close_redis_pool, get_redis_client
 from app.core.logging import setup_logging
 from app.core.exceptions import TarangException
 from app.api.v1.router import api_router
 from app.api.v1.endpoints.ws import router as ws_router
+from app.services.connection import manager
 
 # Setup structured logging
 setup_logging()
 logger = logging.getLogger("tarang")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        try:
+            await manager.shutdown()
+        finally:
+            close_redis_pool()
 
 # ── NOTE ────────────────────────────────────────────────────────────────────
 # Database schema is managed by Alembic migrations.
@@ -30,6 +42,7 @@ app = FastAPI(
     title="Tarang API",
     description="The complete backend API for Tarang - Every Voice Creates a Wave",
     version="1.0.0",
+    lifespan=lifespan,
     docs_url="/docs" if settings.ENV != "production" else None,
     redoc_url="/redoc" if settings.ENV != "production" else None,
 )
@@ -39,7 +52,6 @@ def env_check():
     return {
         "env": settings.ENV
     }
-
 
 @app.get("/diagnostics/connectivity", tags=["diagnostics"])
 def check_service_connectivity(
@@ -88,19 +100,15 @@ def check_service_connectivity(
         "redis": redis_status,
     }
 
-# CORS — origins are loaded from the ALLOWED_ORIGINS environment variable.
-# Set ALLOWED_ORIGINS=http://localhost:3000 for local dev.
-# Set ALLOWED_ORIGINS=https://tarang.app for production.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "https://tarangnetwork.vercel.app",
-    ],
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+|https://.*\.vercel\.app",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Keep the existing frontend origins and common local development origins.
+cors_origins = [
+    "https://tarang-git-main-satya-ajay-07s-projects.vercel.app",
+    "https://tarangnetwork.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    *settings.allowed_origins_list,
+]
+cors_origins = list(dict.fromkeys(cors_origins))
 
 # Request tracking and timing middleware
 @app.middleware("http")
@@ -113,7 +121,12 @@ async def add_process_time_and_request_id(request: Request, call_next):
     # Store request id on request state
     request.state.request_id = request_id
     
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        # Handle inside the middleware stack so outer CORSMiddleware still
+        # attaches CORS headers to 500 error responses for allowed origins.
+        response = await general_exception_handler(request, exc)
     
     process_time = time.time() - start_time
     response.headers["X-Request-ID"] = request_id
@@ -138,6 +151,16 @@ async def add_process_time_and_request_id(request: Request, call_next):
     )
     return response
 
+
+# Register CORSMiddleware after HTTP middleware so it wraps all responses, including 500s.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # Exception handling middlewares
 @app.exception_handler(TarangException)
 async def tarang_exception_handler(request: Request, exc: TarangException):
@@ -158,7 +181,7 @@ async def tarang_exception_handler(request: Request, exc: TarangException):
 @app.get("/cors-test")
 def cors_test():
     return {
-        "origins": settings.allowed_origins_list,
+        "origins": cors_origins,
         "raw": settings.ALLOWED_ORIGINS,
     }
 
