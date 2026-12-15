@@ -1,11 +1,23 @@
-const API_URL =
+export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
+export function getWsUrl(): string {
+  const normalized = API_URL.replace(/\/+$/, "");
+  if (normalized.startsWith("https://")) {
+    return normalized.replace(/^https:\/\//, "wss://");
+  }
+  if (normalized.startsWith("http://")) {
+    return normalized.replace(/^http:\/\//, "ws://");
+  }
+  return normalized;
+}
 
 let accessToken: string | null = null;
 let refreshToken: string | null =
-    typeof window !== "undefined"
-        ? localStorage.getItem("refresh_token")
-        : null;
+  typeof window !== "undefined"
+    ? localStorage.getItem("refresh_token")
+    : null;
+let refreshPromise: Promise<boolean> | null = null;
 
 export const setRefreshToken = (
     token: string | null
@@ -53,12 +65,6 @@ export async function apiRequest(
     headers.set("Authorization", `Bearer ${accessToken}`);
   }
 
-  console.log("==================================");
-  console.log("API:", `${API_URL}${path}`);
-  console.log("Access Token:", accessToken ? "Present" : "NULL");
-  console.log("Skip Auth:", options.skipAuth);
-  console.log("==================================");
-  console.log("Sending Authorization:", headers.get("Authorization"));
   let response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers,
@@ -67,8 +73,6 @@ export async function apiRequest(
 
   // Access token expired
   if (response.status === 401 && !options.skipAuth) {
-    console.warn("401 received. Attempting refresh...");
-
     const refreshed = await attemptTokenRefresh();
 
     if (refreshed && accessToken) {
@@ -85,37 +89,48 @@ export async function apiRequest(
   return response;
 }
 
-async function attemptTokenRefresh() {
-    console.log("===== REFRESH DEBUG =====");
-    console.log("Memory refreshToken:", refreshToken);
-    console.log("Stored refresh token:", localStorage.getItem("refresh_token"));
+async function attemptTokenRefresh(): Promise<boolean> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
 
-    if (!refreshToken) {
-        console.log("❌ No refresh token in memory");
-        return false;
+  refreshPromise = (async () => {
+    const currentRefreshToken =
+      refreshToken ||
+      (typeof window !== "undefined"
+        ? localStorage.getItem("refresh_token")
+        : null);
+
+    if (!currentRefreshToken) {
+      return false;
     }
 
-    console.log("Authorization header being sent:", `Bearer ${refreshToken}`);
-    const res = await fetch(`${API_URL}/auth/refresh`, {
+    try {
+      const res = await fetch(`${API_URL}/auth/refresh`, {
         method: "POST",
         credentials: "include",
         headers: {
-            Authorization: `Bearer ${refreshToken}`,
-            "Content-Type": "application/json",
-        }
-    });
+          Authorization: `Bearer ${currentRefreshToken}`,
+          "Content-Type": "application/json",
+        },
+      });
 
-    console.log("Refresh Response:", res.status);
-
-    if (!res.ok)
+      if (!res.ok) {
+        setAccessToken(null);
+        setRefreshToken(null);
         return false;
+      }
 
-    const data = await res.json();
+      const data = await res.json();
+      setAccessToken(data.access_token);
+      setRefreshToken(data.refresh_token);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
 
-    console.log("New Refresh Token:", data.refresh_token);
-
-    setAccessToken(data.access_token);
-    setRefreshToken(data.refresh_token);
-
-    return true;
+  return refreshPromise;
 }

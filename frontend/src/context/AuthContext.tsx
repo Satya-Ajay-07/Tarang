@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
-import { apiRequest, setAccessToken,getAccessToken,setRefreshToken} from '../services/api';
+import { API_URL, apiRequest, setAccessToken, getAccessToken, setRefreshToken } from '../services/api';
 import { useRouter } from 'next/navigation';
 
 
@@ -37,40 +37,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const refreshToken = localStorage.getItem("refresh_token");
+      const storedRefreshToken = localStorage.getItem("refresh_token");
 
-      if (!refreshToken) {
+      if (!storedRefreshToken) {
         setLoading(false);
         return; 
       }
 
       const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL}/auth/refresh`,
+        `${API_URL}/auth/refresh`,
         {
           method: "POST",
           credentials: "include",
           headers: {
             "Content-Type": "application/json",
-            "Authorization": `Bearer ${refreshToken}`,
+            "Authorization": `Bearer ${storedRefreshToken}`,
           },
         }
-    );
+      );
 
-     if (response.ok) {
-    const data = await response.json();
+      if (response.ok) {
+        const data = await response.json();
 
-    setAccessToken(data.access_token);
-    setRefreshToken(data.refresh_token);
+        setAccessToken(data.access_token);
+        setRefreshToken(data.refresh_token);
 
-    const userRes = await apiRequest("/users/me");
+        const userRes = await apiRequest("/users/me");
 
-    if (!userRes.ok)
-        throw new Error("Failed to fetch user");
+        if (!userRes.ok)
+          throw new Error("Failed to fetch user");
 
-    const userData = await userRes.json();
+        const userData = await userRes.json();
 
-    setUser(userData);
-}
+        setUser(userData);
+      } else {
+        setAccessToken(null);
+        setRefreshToken(null);
+      }
     } catch (err) {
       console.error("No active session found", err);
     } finally {

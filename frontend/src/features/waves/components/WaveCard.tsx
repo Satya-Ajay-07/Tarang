@@ -16,7 +16,7 @@ interface WaveCardProps {
 
 const WaveCardComponent: React.FC<WaveCardProps> = ({ wave, onRefresh }) => {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
 
   const isSpreadWave = wave.spread_from_id !== null && wave.spread_from_id !== undefined;
   const isQuoteSpread = isSpreadWave && wave.content !== null && wave.content !== '';
@@ -291,12 +291,17 @@ const WaveCardComponent: React.FC<WaveCardProps> = ({ wave, onRefresh }) => {
 
   const handlePinToggle = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    const isCurrentlyPinned = user?.pinned_wave_id === activeWaveData.id;
+    const nextPinnedWaveId = isCurrentlyPinned ? "" : activeWaveData.id;
     try {
-      const res = await apiRequest(`/users/pin/${activeWaveData.id}`, {
-        method: 'POST'
+      const res = await apiRequest('/users/me', {
+        method: 'PUT',
+        body: JSON.stringify({ pinned_wave_id: nextPinnedWaveId }),
       });
       if (res.ok) {
-        triggerToast(user?.pinned_wave_id === activeWaveData.id ? "Wave unpinned!" : "Wave pinned to profile!");
+        const updatedUser = await res.json();
+        updateUser({ pinned_wave_id: updatedUser.pinned_wave_id ?? undefined });
+        triggerToast(isCurrentlyPinned ? "Wave unpinned!" : "Wave pinned to profile!");
         if (onRefresh) onRefresh();
       } else {
         triggerToast("Failed to toggle pin state.");
@@ -310,7 +315,8 @@ const WaveCardComponent: React.FC<WaveCardProps> = ({ wave, onRefresh }) => {
 
   const handleCopyLink = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const waveUrl = `https://tarangnetwork.vercel.app/wave/${activeWaveData.id}`;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const waveUrl = `${origin}/wave/${activeWaveData.id}`;
     navigator.clipboard.writeText(waveUrl)
       .then(() => {
         triggerToast("Link copied to clipboard!");

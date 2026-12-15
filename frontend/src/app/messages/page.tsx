@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import MainAppLayout from '@/layouts/MainAppLayout';
-import { apiRequest, getAccessToken } from '@/services/api';
+import { apiRequest, getAccessToken, getWsUrl } from '@/services/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatDistanceToNow } from 'date-fns';
 import { Avatar } from '@/components/ui';
@@ -434,32 +434,46 @@ function MessagesContent() {
   const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
+  const activeConvRef = useRef<Conversation | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    activeConvRef.current = activeConv;
+  }, [activeConv]);
 
   // Open WebSocket on mount & auto-reconnect
   useEffect(() => {
     if (!user) return;
-    const token = getAccessToken();
-    if (!token) return;
+    if (!getAccessToken()) return;
 
-    let socket: WebSocket;
+    let socket: WebSocket | null = null;
     let heartbeat: ReturnType<typeof setInterval>;
     let reconnectTimeout: ReturnType<typeof setTimeout>;
+    let isCleanedUp = false;
 
     const connectWS = () => {
-      socket = new WebSocket(
-        `ws://localhost:8000/api/v1/ws?token=${encodeURIComponent(token)}`
-      );
+      if (isCleanedUp) return;
+      const currentToken = getAccessToken();
+      if (!currentToken) return;
 
-      socket.onopen = () => {
+      const ws = new WebSocket(
+        `${getWsUrl()}/ws?token=${encodeURIComponent(currentToken)}`
+      );
+      socket = ws;
+
+      ws.onopen = () => {
+        if (isCleanedUp) {
+          ws.close();
+          return;
+        }
         heartbeat = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'ping' }));
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
           }
         }, 20000);
       };
 
-      socket.onmessage = (event) => {
+      ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
           // When a message is received, update conversations list
@@ -480,7 +494,7 @@ function MessagesContent() {
                   last_message: data.message.content || '',
                   last_message_time: data.message.created_at,
                   unread_count:
-                    activeConv?.partner_id === partnerId || isMine
+                    activeConvRef.current?.partner_id === partnerId || isMine
                       ? 0
                       : existing.unread_count + 1,
                 };
@@ -501,22 +515,29 @@ function MessagesContent() {
         }
       };
 
-      socket.onclose = () => {
+      ws.onclose = () => {
         clearInterval(heartbeat);
-        reconnectTimeout = setTimeout(connectWS, 3000);
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (!isCleanedUp) {
+          reconnectTimeout = setTimeout(connectWS, 3000);
+        }
       };
 
-      wsRef.current = socket;
+      wsRef.current = ws;
     };
 
     connectWS();
 
     return () => {
-      if (socket) socket.close();
+      isCleanedUp = true;
       clearInterval(heartbeat);
       clearTimeout(reconnectTimeout);
+      if (socket) socket.close();
+      wsRef.current = null;
     };
-  }, [user, activeConv]);
+  }, [user]);
 
   // Load conversations list
   const loadConversations = async () => {
